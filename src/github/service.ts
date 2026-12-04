@@ -1,4 +1,6 @@
 import type { SubjectPreviewConfig } from "../ci/preview.ts";
+import { createEventLog } from "../events/log.ts";
+import { stopVercelSandbox } from "../preview/vercel.ts";
 import {
   loadRepoRegistry,
   readEnvFile,
@@ -180,6 +182,8 @@ export class WatchService {
       backend: entry.backend,
       vercel,
       review: entry.review,
+      serve: entry.serve,
+      serveTimeoutMs: entry.serveTimeoutMs,
       quota: entry.quota,
     };
   }
@@ -239,6 +243,16 @@ export class WatchService {
           subject,
           retryMs: this.config.retryMs,
           eventLogPath: this.config.eventLogPath,
+          deps: {
+            stopServe: async (sandbox) => {
+              const result = await stopVercelSandbox(sandbox);
+              if (!result.stopped) {
+                console.error(
+                  `[watch] ${repo} could not stop preview sandbox ${sandbox}: ${result.error}`,
+                );
+              }
+            },
+          },
           log: (line) => console.log(`[watch] ${repo} ${line}`),
         });
         summaries.push(summary);
@@ -298,6 +312,76 @@ export class WatchService {
       await saveMonitorState(this.state, this.config.statePath);
     }
     return changed;
+  }
+
+  /**
+   * Stop a served preview session for one PR. The branch is untouched; only the
+   * sandbox that hosts the walkthrough proxy is deleted.
+   */
+  async stopPreview(
+    repo: string,
+    pr: number,
+  ): Promise<{ ok: boolean; error?: string }> {
+    await this.init();
+    const tracked = this.state.repos[repo]?.pullRequests[String(pr)];
+    if (!tracked) {
+      return { ok: false, error: `PR #${pr} is not tracked in ${repo}.` };
+    }
+
+    if (tracked.serve?.sandbox) {
+      const result = await stopVercelSandbox(tracked.serve.sandbox);
+      if (!result.stopped) {
+        return { ok: false, error: result.error ?? "could not stop sandbox" };
+      }
+    }
+
+    tracked.serve = {
+      status: "stopped",
+      url: null,
+      sandbox: null,
+      port: tracked.serve?.port ?? null,
+      startedAt: tracked.serve?.startedAt ?? null,
+      expiresAt: tracked.serve?.expiresAt ?? null,
+      error: null,
+      spec: tracked.serve?.spec ?? null,
+      specs: tracked.serve?.specs ?? [],
+      validation: tracked.serve?.validation ?? null,
+    };
+    await saveMonitorState(this.state, this.config.statePath);
+    await createEventLog(this.config.eventLogPath).append({
+      type: "preview.stopped",
+      repo,
+      pr,
+      branch: tracked.branch,
+      status: "stopped",
+      reason: "manual stop",
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Restart a preview session by marking the PR for reconciliation. The next
+   * sync re-runs the contract and serves the walkthrough proxy again.
+   */
+  async restartPreview(
+    repo: string,
+    pr: number,
+  ): Promise<{ ok: boolean; error?: string }> {
+    await this.init();
+    const tracked = this.state.repos[repo]?.pullRequests[String(pr)];
+    if (!tracked) {
+      return { ok: false, error: `PR #${pr} is not tracked in ${repo}.` };
+    }
+    if (tracked.serve?.sandbox) {
+      await stopVercelSandbox(tracked.serve.sandbox);
+    }
+    tracked.serve = tracked.serve
+      ? { ...tracked.serve, status: "stopped", url: null, sandbox: null }
+      : undefined;
+    tracked.status = "deleted";
+    tracked.lastAttemptAt = null;
+    await saveMonitorState(this.state, this.config.statePath);
+    return { ok: true };
   }
 
   status(): WatchStatus {

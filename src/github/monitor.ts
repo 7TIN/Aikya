@@ -20,6 +20,19 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 export type PreviewStatus = PreviewResult["status"];
 
+export interface ServeState {
+  status: "starting" | "ready" | "failed" | "expired" | "stopped" | "skipped";
+  url: string | null;
+  sandbox: string | null;
+  port: number | null;
+  startedAt: string | null;
+  expiresAt: string | null;
+  error: string | null;
+  spec: string | null;
+  specs: string[];
+  validation: "passed" | "failed" | "skipped" | null;
+}
+
 export interface TrackedPullRequest {
   number: number;
   title: string;
@@ -35,6 +48,8 @@ export interface TrackedPullRequest {
   /** Last attempt, used for failure backoff. */
   lastAttemptAt: string | null;
   error: string | null;
+  /** W6: the served preview session, when one was started. */
+  serve?: ServeState;
 }
 
 export interface RepoWatchState {
@@ -109,6 +124,8 @@ export interface SyncDependencies {
     repo: string,
   ) => Promise<{ pullRequests: GithubPullRequest[]; complete: boolean }>;
   preview?: (options: PreviewOptions) => Promise<PreviewResult>;
+  /** Stop a served preview sandbox by name (W6). */
+  stopServe?: (sandbox: string) => Promise<void>;
   now?: () => number;
 }
 
@@ -190,12 +207,49 @@ export function emptyMonitorState(): MonitorState {
   return { version: 1, repos: {} };
 }
 
+function normalizeServe(raw: unknown): ServeState | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const value = raw as Record<string, unknown>;
+  const status = value.status;
+  if (
+    status !== "starting" &&
+    status !== "ready" &&
+    status !== "failed" &&
+    status !== "expired" &&
+    status !== "stopped" &&
+    status !== "skipped"
+  ) {
+    return undefined;
+  }
+  const validation = value.validation;
+  return {
+    status,
+    url: typeof value.url === "string" ? value.url : null,
+    sandbox: typeof value.sandbox === "string" ? value.sandbox : null,
+    port: typeof value.port === "number" ? value.port : null,
+    startedAt: typeof value.startedAt === "string" ? value.startedAt : null,
+    expiresAt: typeof value.expiresAt === "string" ? value.expiresAt : null,
+    error: typeof value.error === "string" ? value.error : null,
+    spec: typeof value.spec === "string" ? value.spec : null,
+    specs: Array.isArray(value.specs)
+      ? value.specs.filter((item): item is string => typeof item === "string")
+      : [],
+    validation:
+      validation === "passed" ||
+      validation === "failed" ||
+      validation === "skipped"
+        ? validation
+        : null,
+  };
+}
+
 function normalizeTracked(raw: unknown): TrackedPullRequest | null {
   if (typeof raw !== "object" || raw === null) return null;
   const value = raw as Record<string, unknown>;
   if (typeof value.number !== "number" || typeof value.branch !== "string") {
     return null;
   }
+  const serve = normalizeServe(value.serve);
   return {
     number: value.number,
     title: typeof value.title === "string" ? value.title : "",
@@ -213,6 +267,7 @@ function normalizeTracked(raw: unknown): TrackedPullRequest | null {
     lastAttemptAt:
       typeof value.lastAttemptAt === "string" ? value.lastAttemptAt : null,
     error: typeof value.error === "string" ? value.error : null,
+    ...(serve ? { serve } : {}),
   };
 }
 
@@ -323,6 +378,21 @@ function metadata(pr: GithubPullRequest) {
     author: pr.author,
     url: pr.htmlUrl,
     draft: pr.draft,
+  };
+}
+
+function toServeState(serve: NonNullable<PreviewResult["serve"]>): ServeState {
+  return {
+    status: serve.status,
+    url: serve.url,
+    sandbox: serve.sandbox,
+    port: serve.port,
+    startedAt: serve.startedAt,
+    expiresAt: serve.expiresAt,
+    error: serve.error ?? null,
+    spec: serve.spec,
+    specs: [],
+    validation: null,
   };
 }
 
@@ -459,6 +529,16 @@ export async function syncRepository(
     }
 
     const event = eventFor(decision.action);
+    if (decision.action === "recreate" && previous?.serve?.sandbox) {
+      await options.deps?.stopServe?.(previous.serve.sandbox);
+      previous.serve = {
+        ...previous.serve,
+        status: "stopped",
+        url: null,
+        error: null,
+      };
+      log(`#${pr.number} stopped the previous preview session`);
+    }
     let result: PreviewResult;
     try {
       result = await preview({
@@ -491,6 +571,7 @@ export async function syncRepository(
         syncedAt: null,
         lastAttemptAt: new Date(now).toISOString(),
         error: message,
+        ...(previous?.serve ? { serve: previous.serve } : {}),
       };
       summary.failed += 1;
       summary.pullRequests.push({
@@ -515,6 +596,11 @@ export async function syncRepository(
       syncedAt: new Date().toISOString(),
       lastAttemptAt: new Date(now).toISOString(),
       error: result.error ?? null,
+      ...(result.serve
+        ? { serve: toServeState(result.serve) }
+        : previous?.serve
+          ? { serve: previous.serve }
+          : {}),
     };
 
     if (result.status === "ready") {
@@ -566,6 +652,20 @@ export async function syncRepository(
         });
         log(`#${previous.number} delete refused: ${message}`);
         continue;
+      }
+
+      if (previous.serve?.sandbox) {
+        try {
+          await options.deps?.stopServe?.(previous.serve.sandbox);
+        } catch (error) {
+          log(`#${previous.number} stop serve failed: ${errorMessage(error)}`);
+        }
+        previous.serve = {
+          ...previous.serve,
+          status: "stopped",
+          url: null,
+          error: null,
+        };
       }
 
       try {

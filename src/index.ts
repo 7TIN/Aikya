@@ -303,6 +303,53 @@ const server = Bun.serve({
 
     "/api/watch": () => json(watcher ? watcher.status() : unconfiguredWatchStatus()),
 
+    "/api/walkthroughs": () => {
+      const status = watcher ? watcher.status() : unconfiguredWatchStatus();
+      const sessions = status.pullRequests
+        .filter((pull) => pull.serve)
+        .map((pull) => ({
+          repo: pull.repo,
+          pr: pull.number,
+          branch: pull.branch,
+          headSha: pull.headSha,
+          status: pull.status,
+          serve: pull.serve,
+        }));
+      return json({ configured: status.configured, sessions });
+    },
+
+    "/api/walkthroughs/stop": {
+      POST: async (request) => {
+        if (!watcher) return json({ error: "No watched repository." }, 400);
+        const body = (await request.json().catch(() => null)) as {
+          repo?: string;
+          pr?: number;
+        } | null;
+        if (!body?.repo || typeof body.pr !== "number") {
+          return json({ error: "Expected { repo, pr }." }, 400);
+        }
+        const result = await watcher.stopPreview(body.repo, body.pr);
+        return json(result, result.ok ? 200 : 400);
+      },
+    },
+
+    "/api/walkthroughs/serve": {
+      POST: async (request) => {
+        if (!watcher) return json({ error: "No watched repository." }, 400);
+        const body = (await request.json().catch(() => null)) as {
+          repo?: string;
+          pr?: number;
+        } | null;
+        if (!body?.repo || typeof body.pr !== "number") {
+          return json({ error: "Expected { repo, pr }." }, 400);
+        }
+        const result = await watcher.restartPreview(body.repo, body.pr);
+        if (!result.ok) return json(result, 400);
+        const sync = await watcher.syncNow("manual");
+        return json({ ...result, sync }, sync.error ? 500 : 200);
+      },
+    },
+
     "/api/watch/sync": {
       POST: async () => {
         if (!watcher) {

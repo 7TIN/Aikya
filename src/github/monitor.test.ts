@@ -136,6 +136,44 @@ describe("repo scoping", () => {
     ]);
     expect(state.repos["7TIN/gh-lab"]?.lastError).toBeNull();
   });
+
+  test("keeps a normalized serve session and drops malformed ones", () => {
+    const state = normalizeMonitorState({
+      repos: {
+        "7TIN/baseline": {
+          pullRequests: {
+            "3": {
+              number: 3,
+              branch: "preview/7tin-baseline-pr-3",
+              serve: {
+                status: "ready",
+                url: "https://preview.example.test",
+                sandbox: "sbx-1",
+                port: 4000,
+                startedAt: "2026-12-04T00:00:00.000Z",
+                expiresAt: "2026-12-04T00:45:00.000Z",
+                error: null,
+                spec: "create-ticket",
+                specs: ["create-ticket", 7],
+                validation: "passed",
+              },
+            },
+            "4": {
+              number: 4,
+              branch: "preview/7tin-baseline-pr-4",
+              serve: { status: "bogus" },
+            },
+          },
+        },
+      },
+    });
+
+    const tracked = state.repos["7TIN/baseline"]?.pullRequests;
+    expect(tracked?.["3"]?.serve?.status).toBe("ready");
+    expect(tracked?.["3"]?.serve?.specs).toEqual(["create-ticket"]);
+    expect(tracked?.["3"]?.serve?.validation).toBe("passed");
+    expect(tracked?.["4"]?.serve).toBeUndefined();
+  });
 });
 
 describe("decideAction", () => {

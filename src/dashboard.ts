@@ -97,7 +97,7 @@ export const dashboardHtml = `<!doctype html>
   </div>
   <div class="panel" style="margin-top: 12px">
     <table>
-      <thead><tr><th>repo</th><th>PR</th><th>title</th><th>head</th><th>branch</th><th>preview</th><th>synced</th></tr></thead>
+      <thead><tr><th>repo</th><th>PR</th><th>title</th><th>head</th><th>branch</th><th>preview</th><th>walkthrough</th><th>synced</th></tr></thead>
       <tbody id="watch-prs"></tbody>
     </table>
   </div>
@@ -339,6 +339,69 @@ function showPreview(preview) {
   detail.textContent = lines.join("\\n");
   detail.scrollIntoView({ block: "nearest" });
 }
+function serveCell(pr) {
+  const td = document.createElement("td");
+  const serve = pr.serve;
+  if (!serve) {
+    td.textContent = "—";
+    return td;
+  }
+  td.appendChild(statusTag(serve.status));
+  if (serve.url) {
+    const open = document.createElement("a");
+    open.href = serve.url;
+    open.target = "_blank";
+    open.rel = "noreferrer";
+    open.textContent = "Open";
+    open.style.marginLeft = "6px";
+    td.appendChild(open);
+  }
+  const stop = document.createElement("button");
+  stop.textContent = "Stop";
+  stop.style.marginLeft = "6px";
+  stop.disabled = !serve.sandbox;
+  stop.addEventListener("click", async () => {
+    stop.disabled = true;
+    try {
+      const response = await fetch("/api/walkthroughs/stop", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repo: pr.repo, pr: pr.number }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || "stop failed");
+      load();
+    } catch (error) {
+      stop.disabled = false;
+      stop.textContent = error.message || "failed";
+    }
+  });
+  td.appendChild(stop);
+
+  const restart = document.createElement("button");
+  restart.textContent = "Restart";
+  restart.style.marginLeft = "6px";
+  restart.addEventListener("click", async () => {
+    restart.disabled = true;
+    restart.textContent = "Starting…";
+    try {
+      const response = await fetch("/api/walkthroughs/serve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repo: pr.repo, pr: pr.number }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || "restart failed");
+      load();
+    } catch (error) {
+      restart.disabled = false;
+      restart.textContent = error.message || "failed";
+    }
+  });
+  td.appendChild(restart);
+  return td;
+}
+
 function renderWatch(payload) {
   const summary = $("watch-summary");
   const table = $("watch-prs");
@@ -352,7 +415,7 @@ function renderWatch(payload) {
       : "Not configured. Add GITHUB_REPO=owner/name to .env.local and restart the server.";
     button.disabled = true;
     const tr = row(cell(payload.error ? payload.error : "Set GITHUB_REPO to watch a repository.", "empty"));
-    tr.firstChild.colSpan = 7;
+    tr.firstChild.colSpan = 8;
     table.appendChild(tr);
     return;
   }
@@ -377,7 +440,7 @@ function renderWatch(payload) {
 
   if (tracked.length === 0) {
     const tr = row(cell("No pull requests tracked yet. Open one on " + payload.repos.join(", ") + ", then sync.", "empty"));
-    tr.firstChild.colSpan = 7;
+    tr.firstChild.colSpan = 8;
     table.appendChild(tr);
     return;
   }
@@ -416,6 +479,7 @@ function renderWatch(payload) {
       cell(pr.headSha ? pr.headSha.slice(0, 7) : "—"),
       cell(pr.branch),
       statusCell,
+      serveCell(pr),
       cell(formatDate(pr.syncedAt)),
     ));
   }

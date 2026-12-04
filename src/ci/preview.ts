@@ -27,6 +27,7 @@ import {
   type SandboxResult,
   type SandboxStepName,
   type SandboxStepResult,
+  type ServeResult,
 } from "../preview/sandbox.ts";
 import { renderPreviewComment } from "./comment.ts";
 import { createEventLog } from "../events/log.ts";
@@ -113,6 +114,10 @@ export interface SubjectPreviewConfig {
   vercel?: SandboxOptions["vercel"];
   /** Advisory reviewer explorer. Opt-in per repo. */
   review?: ReviewerOptions;
+  /** W6: keep a passing preview alive and serve its walkthrough proxy. */
+  serve?: boolean;
+  /** Serve lease in milliseconds. Defaults to 45 minutes. */
+  serveTimeoutMs?: number;
   /** Per-repo guardrail caps, evaluated before a branch is created. */
   quota?: Partial<QuotaLimits>;
 }
@@ -141,6 +146,8 @@ export interface PreviewResult {
   tests?: PreviewTests;
   /** Advisory reviewer findings; never changes the deterministic status. */
   review?: ReviewerResult;
+  /** W6 preview session; present when serving was requested. */
+  serve?: ServeResult;
   /** Quota check made before this run; present for watched repos. */
   quota?: QuotaDecision;
   report?: BranchReport;
@@ -506,6 +513,7 @@ export async function runPreview(options: PreviewOptions): Promise<PreviewResult
   let failed = false;
   let tests: PreviewTests | undefined;
   let review: ReviewerResult | undefined;
+  let serve: ServeResult | undefined;
   let processError: string | undefined;
 
   if (subject) {
@@ -531,11 +539,14 @@ export async function runPreview(options: PreviewOptions): Promise<PreviewResult
       env,
       vercel: subject.vercel,
       review: subject.review,
+      serve: subject.serve,
+      serveTimeoutMs: subject.serveTimeoutMs,
     });
 
     steps.push(...sandbox.steps.map(sandboxPreviewStep));
     tests = sandboxTests(sandbox);
     review = sandbox.review;
+    serve = sandbox.serve;
     failed = !sandbox.ok;
     processError = sandbox.error ?? undefined;
   } else {
@@ -661,6 +672,7 @@ export async function runPreview(options: PreviewOptions): Promise<PreviewResult
     steps,
     tests,
     review,
+    serve,
     quota,
     report,
     comment: "",

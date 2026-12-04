@@ -68,6 +68,10 @@ export interface SubjectRepoConfig {
   sandboxTimeoutMs?: number;
   /** Advisory reviewer explorer. Opt-in; deterministic tests stay the gate. */
   review?: ReviewerOptions;
+  /** W6: keep a passing preview alive and serve its walkthrough proxy. */
+  serve?: boolean;
+  /** Serve lease in milliseconds. Defaults to 45 minutes. */
+  serveTimeoutMs?: number;
   /** Per-repo caps enforced before a branch is created or replaced. */
   quota?: Partial<QuotaLimits>;
 }
@@ -148,6 +152,8 @@ const KNOWN_KEYS = new Set([
   "networkPolicy",
   "sandboxTimeoutMs",
   "review",
+  "serve",
+  "serveTimeoutMs",
   "quota",
 ]);
 
@@ -247,6 +253,18 @@ function parseReview(
   };
 }
 
+function parseServe(
+  value: unknown,
+  file: string,
+  repo: string,
+): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") {
+    throw new Error(`${file}: repos[${repo}].serve must be a boolean.`);
+  }
+  return value;
+}
+
 function parseSteps(value: unknown, file: string, repo: string): SandboxStepName[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) {
@@ -335,6 +353,11 @@ function parseEntry(
     `repos[${normalized}].sandboxTimeoutMs`,
     file,
   );
+  const serveTimeoutMs = parsePositiveInteger(
+    raw.serveTimeoutMs,
+    `repos[${normalized}].serveTimeoutMs`,
+    file,
+  );
   const backend = parseBackend(raw.backend, file, normalized) ?? "local";
   const networkPolicy = parseNetworkPolicy(
     raw.networkPolicy,
@@ -367,6 +390,8 @@ function parseEntry(
       networkPolicy,
       sandboxTimeoutMs,
       review: parseReview(raw.review, file, normalized),
+      serve: parseServe(raw.serve, file, normalized),
+      serveTimeoutMs,
       quota: parseQuota(raw.quota, file, normalized),
     },
     warnings,
