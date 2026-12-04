@@ -161,9 +161,10 @@ this lab (now claimed). The wrapper in `src/neon/cli.ts` is the seam to replace 
 | 4 | Per-agent sandboxes with TTL, quotas, and guardrails | Partial: Vercel sandboxes, quotas, reaper, delete-ownership guard, QA agent |
 | 5 | Metrics, cost visibility, retention jobs, dashboards | Partial: event log, cost view, inventory, retention warnings, QA reports; scheduled jobs open |
 
-> **Active execution plan:** workstreams W0–W5 below. The numbered phases stay
+> **Active execution plan:** workstreams W0–W6 below. The numbered phases stay
 > as the product-level view; the workstreams are the build order. W0–W5 are
-> implemented; scheduling the QA agent and multi-tenant projects remain.
+> implemented; W6 (deployed previews + guided walkthroughs) is planned;
+> scheduling the QA agent and multi-tenant projects remain.
 
 ---
 
@@ -540,6 +541,59 @@ tree unless `--apply` is explicit.
 
 ---
 
+#### W6 — Deployed previews and guided walkthroughs (planned)
+
+**Goal:** after a PR contract passes, serve the PR through its own walkthrough
+proxy and give a human a URL where they can verify the change by doing what a
+user would do.
+
+**Decision:** compose Aikya and `7TIN/baseline`; do not merge the codebases.
+Aikya owns the branch, contract, sandbox, events, quotas, and dashboard.
+baseline owns the runner, injecting proxy, spec schema, seed endpoint, and
+headless validator. The interface is a manifest, a health endpoint, a spec
+directory, and a report endpoint.
+
+**Runtime contract:** `.aikya/walkthrough.yml` declares `command`, `port`,
+`appPort`, `healthPath`, `specsDir`, `validateCommand`, `setupCommand`,
+`seedEndpoint`, and `defaultSpec`. If absent, Aikya detects the reference
+layout (`proxy/src/server.ts` + `walkthroughs/` + `runner/` + a `dev` script).
+No runtime means `walkthrough.skipped`; the contract still passes.
+
+**Serve phase:** start the runtime in a Vercel Sandbox, expose the proxy port,
+wait for health, and keep the sandbox alive for a bounded lease (45 minutes by
+default). `PROXY_ORIGIN` must be the public sandbox domain so redirects and
+WebSockets work. A new head SHA, a closed PR, expiry, or a manual stop ends the
+session. Session minutes count against the existing sandbox quota.
+
+**Spec resolution:** a spec changed in the PR wins; then a pinned `defaultSpec`;
+then a spec whose targets overlap the diff; then a small bounded agent authors
+one from the diff. The agent writes only `walkthroughs/<slug>.json`, never app
+code, and validates through the repository's own headless validator. A failed
+or missing walkthrough is evidence, not a merge gate.
+
+**Tasks**
+
+- [x] Add `resolveWalkthroughRuntime` (manifest + reference-layout detection).
+- [x] Add the serve phase to the Vercel backend and keep the sandbox alive.
+- [x] Persist `serve` state on each tracked PR; stop on close/head change.
+- [x] Add `preview.served`, `preview.stopped`, `walkthrough.*` events.
+- [x] Add `/api/walkthroughs` and the dashboard **Preview sessions** panel.
+- [ ] Add spec discovery and headless validation.
+- [ ] Add the bounded generation agent (five tools, Gemini-first).
+- [ ] Add the baseline Neon adapter (JSONB document store) so walkthrough
+      actions write to the preview branch.
+- [ ] Ingest the human report from the proxy.
+
+**Plan:** `docs/walkthrough-previews.md`. Baseline-side instructions:
+`docs/baseline-session-handoff.md`.
+
+**Acceptance:** a PR against baseline passes the contract, Aikya serves
+`https://<sandbox-domain>/?walkthrough=<name>`, the dashboard links to it, a
+human presses **Next** through real typing/clicks/navigation, the report is
+saved, and closing the PR stops the session and deletes the branch.
+
+---
+
 ### Branch, sandbox, and artifact naming
 
 | Object | Name | Notes |
@@ -547,6 +601,8 @@ tree unless `--apply` is explicit.
 | Aikya preview | `preview/pr-<n>` | unchanged |
 | Watched preview | `preview/<owner>-<repo>-pr-<n>` | unchanged; one per PR, replaced on new head |
 | Sandbox | `sandbox/<owner>-<repo>-pr-<n>-<sha7>` | ephemeral; recreated per attempt |
+| Serve sandbox | `serve/<owner>-<repo>-pr-<n>-<sha7>` | kept for the preview lease |
+| Walkthrough spec | `walkthroughs/<slug>.json` | committed or preview-only |
 | Artifacts | `artifacts/preview/<owner>-<repo>-pr-<n>/` | unchanged |
 
 The branch name stays stable across head changes so dashboard links and
@@ -569,6 +625,13 @@ comments keep working; the state file records `headSha` and the sandbox name.
    are proven.
 6. **Aikya's own preview** remains in Aikya's project; subject repos never share
    it.
+7. **Walkthroughs compose, they do not merge.** baseline's runner and proxy stay
+   in the subject repository; Aikya only knows the manifest, health route, spec
+   directory, and validator. This keeps the runner beside the app it drives and
+   lets other repositories implement the same contract later.
+8. **A committed spec wins over a generated one.** The generator is a fallback
+   for PRs that forgot a spec, not the default author. Preview-only test ids are
+   not written in v1; a missing target is reported, not patched into the PR.
 
 ### Risks
 
@@ -580,6 +643,10 @@ comments keep working; the state file records `headSha` and the sandbox name.
 | Destructive migration | disposable branch; parent pinned; no promotion in W2 |
 | Cost runaway | W4 TTL, quotas, and reaper; branch TTL from W2 |
 | Detection guessing wrong | fail closed when no manifest and no `package.json`; never invent commands |
+| Preview URL is public | unguessable sandbox domain; optional `AIKYA_PREVIEW_TOKEN`; no control-plane secrets in the serve sandbox |
+| Sandbox lease expires mid-demo | 45-minute TTL, visible expiry, one-click restart; confirm the Vercel maximum before W6.1 |
+| Generated spec drifts or targets a missing test id | validate headlessly; committed specs win; report missing targets instead of editing the PR |
+| Walkthrough becomes a merge gate | deterministic contract remains the gate; walkthrough failures are advisory |
 
 ### Progress log
 
@@ -594,6 +661,7 @@ comments keep working; the state file records `headSha` and the sandbox name.
 | 2026-11-11 | W4 | Event log + inventory (`/api/events`, dashboard tables), cost view (`/api/cost`), per-repo quotas with pre-delete refusal, delete-ownership guard, `bun run quota` |
 | 2026-11-12 | W4 | Dashboard prune dry-run (`/api/branches/prune`), `branch:reap` TTL reaper with `reap.completed` logging, expired/stale/missing-owner warnings; W4 complete |
 | 2026-11-12 | W5 | QA preflight + bounded test-and-fix agent (`bun run qa`, `bun run qa:agent`), local/Vercel QA sandboxes, eight guarded tools, `qa.completed` event, patch-only output, HTTP smoke probe |
+| 2026-12-04 | W6 | Plan written (`docs/walkthrough-previews.md`), baseline handoff (`docs/baseline-session-handoff.md`); W6.0 runtime resolution + detection + `preview:walkthrough`; W6.1 serve phase in the Vercel backend (expose proxy port, health check, keep-alive lease); W6.2 serve state, events, API, dashboard link/stop/restart. W6.3–W6.6 open |
 
 ---
 

@@ -718,6 +718,59 @@ Preflight
 If no model key is configured, `qa:agent` fails with a clear message; plain
 `bun run qa` needs no key.
 
+## Deployed previews and walkthroughs (W6, planned)
+
+W6 turns a passing contract into a URL a person can use. Aikya serves the PR
+through the repository's walkthrough proxy, then links a spec that performs real
+clicks, typing, selects, and navigation — not a video or a mock.
+
+The two projects compose rather than merge:
+
+- **Aikya** owns the branch, contract, sandbox, events, quotas, and dashboard.
+- **baseline** owns the runner, injecting proxy, spec schema, seed endpoint, and
+  headless validator.
+- The interface is `.aikya/walkthrough.yml`, `GET /__walkthrough/health`,
+  `walkthroughs/*.json`, and `POST /api/walkthrough/report`.
+
+```yaml
+# .aikya/walkthrough.yml
+version: 1
+command: bun run dev
+port: 4000
+appPort: 3000
+healthPath: /__walkthrough/health
+specsDir: walkthroughs
+validateCommand: bun run validate {name} http://127.0.0.1:{port}
+setupCommand: bunx playwright install --with-deps chromium
+```
+
+Flow: contract passes → serve the app + proxy in a sandbox → resolve a committed
+spec or generate one from the diff → validate headlessly → show
+`https://<sandbox-domain>/?walkthrough=<name>` in the dashboard. The sandbox is
+kept for a bounded lease and stopped on PR close, new head SHA, expiry, or a
+manual **Stop**.
+
+Specs use the baseline schema: `name`, `title`, `description`, `start`, `setup`,
+and 5–15 `steps` with `action`, `target` (a `data-testid`), `value`, `expect`,
+and an optional human `judge`. A generated spec is preview-only; Aikya never
+commits or pushes it.
+
+Enable serving per repository with `"serve": true` in `config/repos.json` (and
+optionally `"serveTimeoutMs"`). Inspect what Aikya resolved for a checkout with:
+
+```bash
+bun run preview:walkthrough --path ../baseline
+bun run preview:walkthrough --path ../baseline --json
+```
+
+When a session is ready, the dashboard's watched-repository table shows a
+**walkthrough** column with **Open / Stop / Restart** actions. `GET
+/api/walkthroughs` lists sessions; `POST /api/walkthroughs/stop` and `POST
+/api/walkthroughs/serve` take `{ "repo": "owner/name", "pr": 3 }`.
+
+See `docs/walkthrough-previews.md` for the full design and
+`docs/baseline-session-handoff.md` for the subject-side changes.
+
 ## Staging and QA environments (Phase 3)
 
 Two persistent branches mirror long-lived environments. They have no expiry and
