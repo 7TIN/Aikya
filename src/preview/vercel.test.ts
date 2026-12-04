@@ -416,4 +416,95 @@ describe("runVercelSandbox", () => {
     expect(result.review?.status).toBe("skipped");
     expect(result.review?.reason).toContain("deterministic steps failed");
   });
+
+  test("serves the walkthrough proxy and keeps the sandbox alive", async () => {
+    const { factory, calls } = fakeFactory({
+      onCommand: (command) => {
+        const script = command.args?.[1] ?? "";
+        if (script.includes("nohup")) {
+          return { exitCode: 0, stdout: "4242\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "ok", stderr: "" };
+      },
+    });
+
+    const result = await runVercelSandbox(
+      {
+        source: "https://github.com/example/repo.git",
+        backend: "vercel",
+        contract: tempContract({ test: "echo ok" }),
+        steps: ["test"],
+        serve: true,
+        walkthrough: {
+          version: 1,
+          source: "manifest",
+          root: "/repo",
+          manifestPath: ".aikya/walkthrough.yml",
+          enabled: true,
+          command: "bun run dev",
+          port: 4000,
+          appPort: 3000,
+          healthPath: "/__walkthrough/health",
+          specsDir: "walkthroughs",
+          validateCommand: null,
+          setupCommand: null,
+          seedEndpoint: null,
+          defaultSpec: "create-ticket",
+          warnings: [],
+        },
+      },
+      {
+        createSandbox: factory,
+        reviewFetch: (async () =>
+          new Response('{"proxy":"ok"}', { status: 200 })) as unknown as typeof fetch,
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.serve?.status).toBe("ready");
+    expect(result.serve?.url).toBe("https://preview-4000.example.test");
+    expect(result.serve?.spec).toBe("create-ticket");
+    expect(result.serve?.expiresAt).not.toBeNull();
+    expect(calls.params.ports).toEqual([4000]);
+    expect(calls.params.deleted).toBeUndefined();
+  });
+
+  test("serve is skipped when the contract fails", async () => {
+    const { factory, calls } = fakeFactory({
+      onCommand: () => ({ exitCode: 1, stdout: "", stderr: "boom" }),
+    });
+
+    const result = await runVercelSandbox(
+      {
+        source: "https://github.com/example/repo.git",
+        backend: "vercel",
+        contract: tempContract({ test: "exit 1" }),
+        steps: ["test"],
+        serve: true,
+        walkthrough: {
+          version: 1,
+          source: "manifest",
+          root: "/repo",
+          manifestPath: ".aikya/walkthrough.yml",
+          enabled: true,
+          command: "bun run dev",
+          port: 4000,
+          appPort: 3000,
+          healthPath: "/__walkthrough/health",
+          specsDir: "walkthroughs",
+          validateCommand: null,
+          setupCommand: null,
+          seedEndpoint: null,
+          defaultSpec: null,
+          warnings: [],
+        },
+      },
+      { createSandbox: factory },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.serve?.status).toBe("skipped");
+    expect(result.serve?.reason).toContain("deterministic steps failed");
+    expect(calls.params.deleted).toBe(true);
+  });
 });

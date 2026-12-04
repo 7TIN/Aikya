@@ -2,6 +2,7 @@ import { cp, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { resolvePreviewContract, type PreviewContract } from "./contract.ts";
+import type { WalkthroughRuntime } from "./walkthrough.ts";
 
 /**
  * Workstream W1: run a repository's resolved contract against a throwaway
@@ -74,6 +75,40 @@ export interface ReviewerResult {
   budget: { timeoutMs: number; maxOutputChars: number };
 }
 
+/**
+ * W6: keep a preview alive after the deterministic steps and expose its proxy.
+ * `command` normally starts the app and the injecting proxy together.
+ */
+export interface ServeOptions {
+  command: string;
+  /** Proxy port exposed by the sandbox. */
+  port: number;
+  /** Upstream app port, used to set `DEMO_ORIGIN`. */
+  appPort?: number | null;
+  healthPath?: string;
+  /** Lease in milliseconds. Defaults to 45 minutes. */
+  timeoutMs?: number;
+  /** Spec to link, if one is already known. */
+  spec?: string | null;
+}
+
+export interface ServeResult {
+  ran: boolean;
+  status: "ready" | "failed" | "skipped";
+  reason?: string;
+  /** Public URL while the sandbox lives. */
+  url: string | null;
+  port: number | null;
+  sandbox: string | null;
+  healthPath: string;
+  spec: string | null;
+  startedAt: string | null;
+  expiresAt: string | null;
+  error?: string;
+  /** Capped tail of the serve process log. */
+  logTail?: string;
+}
+
 export interface SandboxOptions {
   /** Local directory or git URL. */
   source: string;
@@ -105,6 +140,15 @@ export interface SandboxOptions {
    * The reviewer never changes the deterministic pass/fail status.
    */
   review?: ReviewerOptions;
+  /**
+   * W6: keep the preview alive and expose its walkthrough proxy. Only the
+   * Vercel backend implements this; the local backend records a skip.
+   */
+  serve?: boolean;
+  /** Pre-resolved runtime (tests / callers that already cloned the PR). */
+  walkthrough?: WalkthroughRuntime | null;
+  /** Serve lease. Defaults to 45 minutes. */
+  serveTimeoutMs?: number;
   /**
    * Vercel backend settings. The source must be a public git URL, or a local
    * git repository whose origin is a public HTTPS URL. Local directories and
@@ -138,6 +182,7 @@ export interface SandboxResult {
   contract: PreviewContract | null;
   steps: SandboxStepResult[];
   review?: ReviewerResult;
+  serve?: ServeResult;
   error: string | null;
   durationMs: number;
 }
@@ -561,6 +606,20 @@ export async function runSandbox(
             maxOutputChars:
               options.review.maxOutputChars ?? maxOutputChars,
           },
+        }
+      : undefined,
+    serve: options.serve
+      ? {
+          ran: false,
+          status: "skipped",
+          reason: "serving requires the Vercel backend",
+          url: null,
+          port: null,
+          sandbox: null,
+          healthPath: options.walkthrough?.healthPath ?? "/__walkthrough/health",
+          spec: options.walkthrough?.defaultSpec ?? null,
+          startedAt: null,
+          expiresAt: null,
         }
       : undefined,
     error: null,

@@ -15,7 +15,12 @@ import {
   type SandboxOptions,
   type SandboxResult,
   type SandboxStepResult,
+  type ServeResult,
 } from "./sandbox.ts";
+import {
+  resolveWalkthroughRuntime,
+  type WalkthroughRuntime,
+} from "./walkthrough.ts";
 
 /**
  * Vercel Sandbox backend for the repository preview runner.
@@ -60,11 +65,15 @@ export interface VercelSandboxDependencies {
   resolveContract?: (source: string, ref: string | null) => Promise<PreviewContract>;
   /** Inject HTTP probing (tests avoid the network). */
   reviewFetch?: typeof fetch;
+  /** Inject sandbox lookup by name (tests avoid the network). */
+  getSandbox?: (name: string) => Promise<SandboxClient>;
 }
 
 const DEFAULT_SANDBOX_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
+const DEFAULT_SERVE_TIMEOUT_MS = 45 * 60_000;
+const SERVE_LOG = "/tmp/aikya-serve.log";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -217,6 +226,30 @@ function defaultSandboxFactory(params: Record<string, unknown>): Promise<Sandbox
   return Sandbox.create(
     params as Parameters<typeof Sandbox.create>[0],
   ) as unknown as Promise<SandboxClient>;
+}
+
+function defaultSandboxLookup(name: string): Promise<SandboxClient> {
+  return Sandbox.get({ name }) as unknown as Promise<SandboxClient>;
+}
+
+/**
+ * Stop a preview session that outlived its run. The sandbox was kept alive for
+ * a lease, so it is deleted by name rather than through the original handle.
+ * Failures are reported, not thrown: the sandbox still auto-stops at its
+ * timeout.
+ */
+export async function stopVercelSandbox(
+  name: string,
+  dependencies: Pick<VercelSandboxDependencies, "getSandbox"> = {},
+): Promise<{ stopped: boolean; error?: string }> {
+  const getSandbox = dependencies.getSandbox ?? defaultSandboxLookup;
+  try {
+    const sandbox = await getSandbox(name);
+    await sandbox.delete({ deleteOrphanSnapshots: true });
+    return { stopped: true };
+  } catch (error) {
+    return { stopped: false, error: errorMessage(error) };
+  }
 }
 
 function defaultStepEnv(options: SandboxOptions): Record<string, string> {
@@ -526,6 +559,202 @@ async function runReviewer(input: {
 }
 
 /**
+ * W6: start the repository's walkthrough runtime, expose its proxy port, and
+ * keep the sandbox alive for a bounded lease. Serving is advisory: a failure
+ * never changes the deterministic preview status.
+ */
+async function runServe(input: {
+  sandbox: SandboxClient;
+  walkthrough: WalkthroughRuntime | null;
+  env: Record<string, string>;
+  cwd: string;
+  options: SandboxOptions;
+  dependencies: VercelSandboxDependencies;
+  stepsOk: boolean;
+  startedAt: number;
+}): Promise<ServeResult> {
+  const { sandbox, walkthrough, env, cwd, options, dependencies, stepsOk } = input;
+  const startedAt = new Date().toISOString();
+  const base = {
+    ran: true,
+    url: null,
+    port: walkthrough?.port ?? null,
+    sandbox: sandbox.name,
+    healthPath: walkthrough?.healthPath ?? "/__walkthrough/health",
+    spec: walkthrough?.defaultSpec ?? null,
+    startedAt,
+    expiresAt: null,
+  } satisfies Partial<ServeResult>;
+
+  if (!walkthrough || !walkthrough.enabled) {
+    return {
+      ...base,
+      ran: false,
+      status: "skipped",
+      reason: "repository does not declare a walkthrough runtime",
+    };
+  }
+  if (!stepsOk) {
+    return {
+      ...base,
+      ran: false,
+      status: "skipped",
+      reason: "deterministic steps failed",
+    };
+  }
+  if (!sandbox.domain) {
+    return {
+      ...base,
+      ran: false,
+      status: "skipped",
+      reason: "sandbox does not expose app domains",
+    };
+  }
+  if (options.signal?.aborted) {
+    return {
+      ...base,
+      ran: false,
+      status: "skipped",
+      reason: "run was cancelled",
+    };
+  }
+
+  const leaseMs = options.serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS;
+  const expiresAt = new Date(Date.now() + leaseMs).toISOString();
+  const url = sandbox.domain(walkthrough.port);
+  const serveEnv = {
+    ...env,
+    PROXY_PORT: String(walkthrough.port),
+    PROXY_ORIGIN: url,
+    DEMO_ORIGIN: `http://127.0.0.1:${walkthrough.appPort ?? 3000}`,
+    NEXT_PUBLIC_WALKTHROUGH: "1",
+  };
+  const fetchImpl = dependencies.reviewFetch ?? fetch;
+  const events = createEventLog();
+  let pid: string | null = null;
+
+  try {
+    const start = await runReviewCommand(
+      sandbox,
+      `nohup ${walkthrough.command} > ${SERVE_LOG} 2>&1 & echo $!`,
+      serveEnv,
+      cwd,
+      20_000,
+      2_000,
+      options.signal,
+    );
+    pid = start.output.trim().split(/\s+/).at(0) ?? null;
+
+    if (start.exitCode !== 0 || !pid) {
+      const tail = await runReviewCommand(
+        sandbox,
+        `tail -n 40 ${SERVE_LOG}`,
+        serveEnv,
+        cwd,
+        5_000,
+        4_000,
+        options.signal,
+      ).catch(() => ({ exitCode: 1, output: "" }));
+      const error =
+        start.output || tail.output || "serve process did not report a pid";
+      await events.append({
+        type: "preview.served",
+        status: "failed",
+        reason: error,
+        detail: { url, port: walkthrough.port, sandbox: sandbox.name },
+      });
+      return {
+        ...base,
+        status: "failed",
+        url,
+        expiresAt,
+        error,
+        logTail: tail.output || undefined,
+      };
+    }
+
+    const ready = await waitForApp(
+      fetchImpl,
+      `${url}${walkthrough.healthPath}`,
+      Date.now() + 90_000,
+      options.signal,
+    );
+
+    if (!ready) {
+      const tail = await runReviewCommand(
+        sandbox,
+        `tail -n 40 ${SERVE_LOG}`,
+        serveEnv,
+        cwd,
+        5_000,
+        4_000,
+        options.signal,
+      ).catch(() => ({ exitCode: 1, output: "" }));
+      await events.append({
+        type: "preview.served",
+        status: "failed",
+        reason: "health check did not pass before the deadline",
+        detail: { url, port: walkthrough.port, sandbox: sandbox.name },
+      });
+      return {
+        ...base,
+        status: "failed",
+        url,
+        expiresAt,
+        error: "health check did not pass before the deadline",
+        logTail: tail.output || undefined,
+      };
+    }
+
+    await events.append({
+      type: "preview.served",
+      status: "ready",
+      durationMs: Date.now() - input.startedAt,
+      detail: {
+        url,
+        port: walkthrough.port,
+        sandbox: sandbox.name,
+        spec: walkthrough.defaultSpec,
+        expiresAt,
+      },
+    });
+
+    return {
+      ...base,
+      status: "ready",
+      url,
+      expiresAt,
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    if (pid) {
+      await sandbox
+        .runCommand({
+          cmd: "sh",
+          args: ["-c", `kill ${pid} 2>/dev/null || true`],
+          cwd,
+          env: serveEnv,
+          timeoutMs: 2_000,
+        })
+        .catch(() => undefined);
+    }
+    await events.append({
+      type: "preview.served",
+      status: "failed",
+      reason: message,
+      detail: { url, port: walkthrough.port, sandbox: sandbox.name },
+    });
+    return {
+      ...base,
+      status: "failed",
+      url,
+      expiresAt,
+      error: message,
+    };
+  }
+}
+
+/**
  * Run the contract in a Vercel Sandbox microVM.
  *
  * The contract is resolved from a throwaway clone first (no repository code is
@@ -544,6 +773,7 @@ export async function runVercelSandbox(
   const log = options.log ?? (() => {});
 
   let contract = options.contract ?? null;
+  let walkthrough: WalkthroughRuntime | null | undefined = options.walkthrough;
   let remote: { url: string; directory: string } | null = null;
 
   const baseResult = (error: string | null): SandboxResult => ({
@@ -566,10 +796,18 @@ export async function runVercelSandbox(
     remote = await resolveVercelSource(options.source);
     log(`[sandbox] vercel source ${remote.url}${ref ? ` @ ${ref}` : ""}`);
 
-    if (!contract) {
-      const prepared = await prepareCheckout({ source: options.source, ref: ref ?? undefined });
+    const needsCheckout =
+      !contract || (options.serve === true && walkthrough === undefined);
+    if (needsCheckout) {
+      const prepared = await prepareCheckout({
+        source: options.source,
+        ref: ref ?? undefined,
+      });
       try {
-        contract = await resolvePreviewContract(prepared.dir);
+        contract = contract ?? (await resolvePreviewContract(prepared.dir));
+        if (options.serve === true && walkthrough === undefined) {
+          walkthrough = await resolveWalkthroughRuntime(prepared.dir);
+        }
       } finally {
         await rm(prepared.parent, { recursive: true, force: true });
       }
@@ -579,6 +817,7 @@ export async function runVercelSandbox(
       options,
       remote,
       contract,
+      walkthrough: walkthrough ?? null,
       stepTimeoutMs,
       sandboxTimeoutMs,
       maxOutputChars,
@@ -597,6 +836,7 @@ interface RunCommandsInput {
   options: SandboxOptions;
   remote: { url: string; directory: string };
   contract: PreviewContract | null;
+  walkthrough: WalkthroughRuntime | null;
   stepTimeoutMs: number;
   sandboxTimeoutMs: number;
   maxOutputChars: number;
@@ -611,6 +851,7 @@ async function runVercelCommands(
     options,
     remote,
     contract,
+    walkthrough,
     stepTimeoutMs,
     sandboxTimeoutMs,
     maxOutputChars,
@@ -623,6 +864,17 @@ async function runVercelCommands(
 
   const reviewEnabled = options.review?.enabled === true;
   const reviewAppPort = reviewEnabled && contract?.app ? contract.app.port : undefined;
+  const serveEnabled = options.serve === true && walkthrough?.enabled === true;
+  const servePort = serveEnabled ? walkthrough?.port : undefined;
+  const exposedPorts = [...new Set(
+    [reviewAppPort, servePort].filter(
+      (port): port is number => typeof port === "number",
+    ),
+  )];
+  const leaseMs = options.serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS;
+  const effectiveTimeoutMs = serveEnabled
+    ? Math.max(sandboxTimeoutMs, leaseMs)
+    : sandboxTimeoutMs;
 
   const params: Record<string, unknown> = {
     source: ref
@@ -631,17 +883,18 @@ async function runVercelCommands(
     image: options.vercel?.image,
     resources: vcpus === undefined ? undefined : { vcpus },
     networkPolicy: options.vercel?.networkPolicy ?? "allow-all",
-    timeout: sandboxTimeoutMs,
+    timeout: effectiveTimeoutMs,
     persistent: false,
     snapshotExpiration: 0,
     tags: { aikya: "preview" },
-    ...(reviewAppPort ? { ports: [reviewAppPort] } : {}),
+    ...(exposedPorts.length > 0 ? { ports: exposedPorts } : {}),
     ...(options.vercel?.region ? { region: options.vercel.region } : {}),
     ...(options.vercel?.name ? { name: options.vercel.name } : {}),
   };
 
   const createSandbox = dependencies.createSandbox ?? defaultSandboxFactory;
   let sandbox: SandboxClient | null = null;
+  let keepAlive = false;
   const result: SandboxResult = {
     ok: false,
     source: options.source,
@@ -779,6 +1032,28 @@ async function runVercelCommands(
       result.review = undefined;
     }
 
+    if (options.serve === true) {
+      const served = await runServe({
+        sandbox,
+        walkthrough,
+        env,
+        cwd: remote.directory,
+        options,
+        dependencies,
+        stepsOk: result.error === null,
+        startedAt,
+      });
+      result.serve = served;
+      keepAlive = served?.status === "ready";
+      if (served) {
+        log(
+          `[sandbox] serve ${served.status}` +
+            (served.url ? ` at ${served.url}` : "") +
+            (served.reason ? ` — ${served.reason}` : ""),
+        );
+      }
+    }
+
     result.ok = result.error === null;
     result.durationMs = Date.now() - startedAt;
     return result;
@@ -789,7 +1064,7 @@ async function runVercelCommands(
       durationMs: Date.now() - startedAt,
     };
   } finally {
-    if (sandbox) {
+    if (sandbox && !keepAlive) {
       const name = sandbox.name;
       try {
         await sandbox.delete({ deleteOrphanSnapshots: true });
@@ -808,6 +1083,8 @@ async function runVercelCommands(
           detail: { sandbox: name, reason: "delete failed; will stop at timeout" },
         });
       }
+    } else if (sandbox && keepAlive) {
+      log(`[sandbox] kept ${sandbox.name} for the preview lease`);
     }
   }
 }
