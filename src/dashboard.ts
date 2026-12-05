@@ -48,9 +48,17 @@ export const dashboardHtml = `<!doctype html>
   .card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
   .card .value { font-size: 26px; font-weight: 650; letter-spacing: -0.02em; margin-top: 6px; }
   .card .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow-x: auto; overflow-y: hidden; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  /* The watcher table is wider than the page; pin the walkthrough actions so
+     Stop/Restart stay reachable while the rest scrolls horizontally. */
+  #watch-table { border-collapse: separate; border-spacing: 0; }
+  #watch-table th:last-child, #watch-prs td:last-child {
+    position: sticky; right: 0; z-index: 1; background: var(--panel);
+    box-shadow: -10px 0 14px -10px rgba(0, 0, 0, 0.7);
+  }
+  .serve-line { display: flex; align-items: center; gap: 6px; }
   th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
   tr:last-child td { border-bottom: 0; }
   td.num { font-variant-numeric: tabular-nums; }
@@ -97,8 +105,8 @@ export const dashboardHtml = `<!doctype html>
     <button id="watch-sync">Sync PRs now</button>
   </div>
   <div class="panel" style="margin-top: 12px">
-    <table>
-      <thead><tr><th>repo</th><th>PR</th><th>title</th><th>head</th><th>branch</th><th>preview</th><th>walkthrough</th><th>synced</th></tr></thead>
+    <table id="watch-table">
+      <thead><tr><th>repo</th><th>PR</th><th>title</th><th>head</th><th>branch</th><th>preview</th><th>synced</th><th>walkthrough</th></tr></thead>
       <tbody id="watch-prs"></tbody>
     </table>
   </div>
@@ -347,14 +355,20 @@ function serveCell(pr) {
     td.textContent = "—";
     return td;
   }
-  td.appendChild(statusTag(serve.status));
+  const head = document.createElement("div");
+  head.className = "serve-line";
+  head.appendChild(statusTag(serve.status));
   if (serve.validation) {
     const validation = document.createElement("span");
     validation.textContent = "walkthrough " + serve.validation;
-    validation.style.marginLeft = "6px";
     validation.style.opacity = "0.75";
-    td.appendChild(validation);
+    head.appendChild(validation);
   }
+  td.appendChild(head);
+
+  const actions = document.createElement("div");
+  actions.className = "serve-line";
+  actions.style.marginTop = "6px";
   if (serve.url) {
     const open = document.createElement("a");
     open.href = serve.spec
@@ -365,12 +379,10 @@ function serveCell(pr) {
     open.target = "_blank";
     open.rel = "noreferrer";
     open.textContent = serve.spec ? "Open walkthrough" : "Open";
-    open.style.marginLeft = "6px";
-    td.appendChild(open);
+    actions.appendChild(open);
   }
   const stop = document.createElement("button");
   stop.textContent = "Stop";
-  stop.style.marginLeft = "6px";
   stop.disabled = !serve.sandbox;
   stop.addEventListener("click", async () => {
     stop.disabled = true;
@@ -388,11 +400,10 @@ function serveCell(pr) {
       stop.textContent = error.message || "failed";
     }
   });
-  td.appendChild(stop);
+  actions.appendChild(stop);
 
   const restart = document.createElement("button");
   restart.textContent = "Restart";
-  restart.style.marginLeft = "6px";
   restart.addEventListener("click", async () => {
     restart.disabled = true;
     restart.textContent = "Starting…";
@@ -410,7 +421,8 @@ function serveCell(pr) {
       restart.textContent = error.message || "failed";
     }
   });
-  td.appendChild(restart);
+  actions.appendChild(restart);
+  td.appendChild(actions);
   return td;
 }
 
@@ -491,8 +503,8 @@ function renderWatch(payload) {
       cell(pr.headSha ? pr.headSha.slice(0, 7) : "—"),
       cell(pr.branch),
       statusCell,
-      serveCell(pr),
       cell(formatDate(pr.syncedAt)),
+      serveCell(pr),
     ));
   }
 }
