@@ -6,6 +6,12 @@
       "sourceType": "github",
       "skillPath": "skills/neon/SKILL.md",
       "computedHash": "bb86cb472ef3773f058f53d7af3584cb66d0206d2433c23bd5f153dcbd59bee6"
+    },
+    "sandbox": {
+      "source": "vercel/sandbox",
+      "sourceType": "github",
+      "skillPath": "skills/sandbox/SKILL.md",
+      "computedHash": "2c3818b6c65a17b4d7e818d84a90878f65cf656958ec3e62cfef2557feb1dd55"
     }
   }
 }

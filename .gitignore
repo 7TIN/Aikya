@@ -40,3 +40,6 @@ config/repos.local.json
 .neon
 .vercel
 .env*
+
+# local agent skills (skills-lock.json records what to install)
+.agents/
