@@ -28,7 +28,7 @@
       "apiKeyEnv": null,
       "database": "neondb",
       "stepTimeoutMs": 600000,
-      "serveTimeoutMs": 10800000,
+      "serveTimeoutMs": 2700000,
       "serve": true,
       "backend": "vercel",
       "review": {

@@ -74,7 +74,29 @@ const DEFAULT_SANDBOX_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_STEP_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
 const DEFAULT_SERVE_TIMEOUT_MS = 45 * 60_000;
+/**
+ * Vercel rejects a sandbox whose `timeout` exceeds the plan limit (45 minutes
+ * on Hobby) and that error aborts the entire preview. Clamp both the VM
+ * timeout and the advertised serve expiry to the same ceiling, so the review
+ * link is never promised for longer than the sandbox can live. Teams on a
+ * plan with a longer limit can raise it with AIKYA_SANDBOX_MAX_TIMEOUT_MS.
+ */
+const PLAN_MAX_SANDBOX_TIMEOUT_MS = 45 * 60_000;
 const SERVE_LOG = "/tmp/aikya-serve.log";
+
+function maxSandboxTimeoutMs(): number {
+  const override = Number(process.env.AIKYA_SANDBOX_MAX_TIMEOUT_MS);
+  return Number.isFinite(override) && override > 0
+    ? override
+    : PLAN_MAX_SANDBOX_TIMEOUT_MS;
+}
+
+function sandboxLeaseMs(serveTimeoutMs: number | undefined): number {
+  return Math.min(
+    serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS,
+    maxSandboxTimeoutMs(),
+  );
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -658,7 +680,7 @@ async function runServe(input: {
     };
   }
 
-  const leaseMs = options.serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS;
+  const leaseMs = sandboxLeaseMs(options.serveTimeoutMs);
   const expiresAt = new Date(Date.now() + leaseMs).toISOString();
   const url = sandbox.domain(walkthrough.port);
   const serveEnv = {
@@ -987,10 +1009,22 @@ async function runVercelCommands(
       (port): port is number => typeof port === "number",
     ),
   )];
-  const leaseMs = options.serveTimeoutMs ?? DEFAULT_SERVE_TIMEOUT_MS;
+  const leaseMs = sandboxLeaseMs(options.serveTimeoutMs);
+  const planMaxTimeoutMs = maxSandboxTimeoutMs();
+  const sandboxTimeout = Math.min(sandboxTimeoutMs, planMaxTimeoutMs);
   const effectiveTimeoutMs = serveEnabled
-    ? Math.max(sandboxTimeoutMs, leaseMs)
-    : sandboxTimeoutMs;
+    ? Math.max(sandboxTimeout, leaseMs)
+    : sandboxTimeout;
+
+  if (sandboxTimeoutMs > sandboxTimeout) {
+    log(
+      `[sandbox] timeout clamped to ${Math.round(sandboxTimeout / 60_000)}m (Vercel plan limit)`,
+    );
+  } else if (serveEnabled && leaseMs < (options.serveTimeoutMs ?? 0)) {
+    log(
+      `[sandbox] serve lease clamped to ${Math.round(leaseMs / 60_000)}m (Vercel plan limit; set AIKYA_SANDBOX_MAX_TIMEOUT_MS to raise it)`,
+    );
+  }
 
   const params: Record<string, unknown> = {
     source: ref

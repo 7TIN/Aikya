@@ -758,7 +758,11 @@ commits or pushes it.
 
 Enable serving per repository with `"serve": true` in `config/repos.json` (and
 optionally `"serveTimeoutMs"`, in milliseconds). `7TIN/baseline` is registered
-with a three-hour lease so a reviewer has time to finish the walkthrough.
+with a 45-minute lease so a reviewer has time to finish the walkthrough. Vercel
+caps a sandbox's lifetime per plan — 45 minutes on Hobby, up to a day on Pro —
+so the lease is clamped to that ceiling and the dashboard expiry reflects the
+real lifetime. Raise it for a longer-lived plan with
+`AIKYA_SANDBOX_MAX_TIMEOUT_MS=<milliseconds>`.
 
 Inspect what Aikya resolved for a checkout with:
 
