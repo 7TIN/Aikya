@@ -718,7 +718,7 @@ Preflight
 If no model key is configured, `qa:agent` fails with a clear message; plain
 `bun run qa` needs no key.
 
-## Deployed previews and walkthroughs (W6, planned)
+## Deployed previews and walkthroughs (W6)
 
 W6 turns a passing contract into a URL a person can use. Aikya serves the PR
 through the repository's walkthrough proxy, then links a spec that performs real
@@ -744,8 +744,9 @@ validateCommand: bun run validate {name} http://127.0.0.1:{port}
 setupCommand: bunx playwright install --with-deps chromium
 ```
 
-Flow: contract passes → serve the app + proxy in a sandbox → resolve a committed
-spec or generate one from the diff → validate headlessly → show
+Flow: contract passes → run `setupCommand` once in the sandbox → serve the app and
+proxy → list `specsDir` and pick `defaultSpec` (or the first spec found) →
+validate it headlessly with `validateCommand` → show
 `https://<sandbox-domain>/?walkthrough=<name>` in the dashboard. The sandbox is
 kept for a bounded lease and stopped on PR close, new head SHA, expiry, or a
 manual **Stop**.
@@ -756,7 +757,10 @@ and an optional human `judge`. A generated spec is preview-only; Aikya never
 commits or pushes it.
 
 Enable serving per repository with `"serve": true` in `config/repos.json` (and
-optionally `"serveTimeoutMs"`). Inspect what Aikya resolved for a checkout with:
+optionally `"serveTimeoutMs"`, in milliseconds). `7TIN/baseline` is registered
+with a three-hour lease so a reviewer has time to finish the walkthrough.
+
+Inspect what Aikya resolved for a checkout with:
 
 ```bash
 bun run preview:walkthrough --path ../baseline
@@ -764,7 +768,9 @@ bun run preview:walkthrough --path ../baseline --json
 ```
 
 When a session is ready, the dashboard's watched-repository table shows a
-**walkthrough** column with **Open / Stop / Restart** actions. `GET
+**walkthrough** column with **Open / Stop / Restart** actions. **Open** appends
+`?walkthrough=<spec>` to the sandbox URL, and the cell reports whether the
+headless validator `passed`, `failed`, or was `skipped`. `GET
 /api/walkthroughs` lists sessions; `POST /api/walkthroughs/stop` and `POST
 /api/walkthroughs/serve` take `{ "repo": "owner/name", "pr": 3 }`.
 
@@ -837,6 +843,34 @@ so the branch comparison is always against its parent.
 | `GET /api/quotas` | Per-repo guardrail usage against limits |
 | `GET /api/branches/report?name=<branch>` | Storage + schema report |
 | `POST /api/echo` | Echo request body |
+
+## Vercel deployment
+
+The Bun server cannot run as-is on Vercel, so the repo ships a small adapter:
+
+- `vercel.json` — `bun run build:vercel`, static output in `public/`
+- `scripts/build-vercel.ts` — writes the dashboard HTML to `public/index.html`,
+  so `/` is a static asset
+- `api/[[...path]].ts` — Vercel Function for `/api/*`, using the Node
+  `postgres` client
+
+Deployed endpoints are `/api/health`, `/api/stats`, `/api/customers`, and
+`/api/echo`. The branch, preview, event-log, cost, quota, and watcher routes
+answer `503` on a deployment: they shell out to the Neon CLI and read
+`artifacts/events.jsonl`, neither of which exists in a serverless function. Run
+`bun run dev` for the full dashboard.
+
+```bash
+vercel pull --yes --environment production
+vercel build
+vercel deploy --prebuilt --prod
+```
+
+The project's Node.js Version must be a supported major (24.x); an invalid
+setting fails the build before any code runs. Web Analytics is enabled on the
+project, and the dashboard `<head>` loads `/_vercel/insights/script.js`, so
+page views appear under the project's Analytics tab once the deployment
+receives traffic.
 
 ## Project layout
 

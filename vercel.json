@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "bun run build:vercel",
+  "outputDirectory": "public",
+  "functions": {
+    "api/[[...path]].ts": {
+      "maxDuration": 30
+    }
+  }
+}

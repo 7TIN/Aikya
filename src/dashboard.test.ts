@@ -27,6 +27,12 @@ describe("dashboard HTML", () => {
     expect(pattern.exec("preview/7tin-gh-lab-pr-3")?.[1]).toBe("7tin-gh-lab");
   });
 
+  test("links the walkthrough spec from a served preview", () => {
+    const script = inlineScript();
+    expect(script).toContain("Open walkthrough");
+    expect(script).toContain("?walkthrough=");
+  });
+
   test("renders the observability and guardrail sections", () => {
     expect(dashboardHtml).toContain("Event log");
     expect(dashboardHtml).toContain("Cost view");

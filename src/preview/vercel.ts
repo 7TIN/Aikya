@@ -18,6 +18,7 @@ import {
   type ServeResult,
 } from "./sandbox.ts";
 import {
+  renderValidateCommand,
   resolveWalkthroughRuntime,
   type WalkthroughRuntime,
 } from "./walkthrough.ts";
@@ -321,6 +322,42 @@ async function runReviewCommand(
   };
 }
 
+/** Quote a value for `sh -c` so manifest paths cannot break the command. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * List `*.json` spec names in the manifest's `specsDir`. A failed listing is
+ * not fatal: the caller falls back to the manifest's `defaultSpec`.
+ */
+async function discoverSpecs(
+  sandbox: SandboxClient,
+  specsDir: string,
+  env: Record<string, string>,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const listing = await runReviewCommand(
+    sandbox,
+    `ls -1 ${shellQuote(specsDir)} 2>/dev/null || true`,
+    env,
+    cwd,
+    10_000,
+    4_000,
+    signal,
+  ).catch(() => ({ exitCode: 1, output: "" }));
+
+  const names = listing.output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.endsWith(".json"))
+    .map((line) => line.slice(0, -5))
+    .filter((name) => name.length > 0);
+
+  return [...new Set(names)];
+}
+
 async function waitForApp(
   fetchImpl: typeof fetch,
   baseUrl: string,
@@ -582,6 +619,8 @@ async function runServe(input: {
     sandbox: sandbox.name,
     healthPath: walkthrough?.healthPath ?? "/__walkthrough/health",
     spec: walkthrough?.defaultSpec ?? null,
+    specs: [],
+    validation: null,
     startedAt,
     expiresAt: null,
   } satisfies Partial<ServeResult>;
@@ -631,9 +670,33 @@ async function runServe(input: {
   };
   const fetchImpl = dependencies.reviewFetch ?? fetch;
   const events = createEventLog();
+  const log = options.log ?? (() => {});
+  const commandTimeoutMs = options.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+  const commandOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
   let pid: string | null = null;
 
   try {
+    if (walkthrough.setupCommand) {
+      try {
+        const setup = await runReviewCommand(
+          sandbox,
+          walkthrough.setupCommand,
+          serveEnv,
+          cwd,
+          commandTimeoutMs,
+          4_000,
+          options.signal,
+        );
+        if (setup.exitCode !== 0) {
+          log(
+            `[sandbox] setup exited ${setup.exitCode}: ${setup.output.slice(-400)}`,
+          );
+        }
+      } catch (error) {
+        log(`[sandbox] setup failed: ${errorMessage(error)}`);
+      }
+    }
+
     const start = await runReviewCommand(
       sandbox,
       `nohup ${walkthrough.command} > ${SERVE_LOG} 2>&1 & echo $!`,
@@ -706,6 +769,54 @@ async function runServe(input: {
       };
     }
 
+    const discovered = await discoverSpecs(
+      sandbox,
+      walkthrough.specsDir,
+      serveEnv,
+      cwd,
+      options.signal,
+    );
+    const specs =
+      discovered.length > 0
+        ? discovered
+        : walkthrough.defaultSpec
+          ? [walkthrough.defaultSpec]
+          : [];
+    const spec =
+      walkthrough.defaultSpec && specs.includes(walkthrough.defaultSpec)
+        ? walkthrough.defaultSpec
+        : (specs[0] ?? null);
+
+    let validation: ServeResult["validation"] = "skipped";
+    if (walkthrough.validateCommand && spec) {
+      try {
+        const command = renderValidateCommand(
+          walkthrough,
+          spec,
+          walkthrough.port,
+        );
+        if (command) {
+          const checked = await runReviewCommand(
+            sandbox,
+            command,
+            serveEnv,
+            cwd,
+            commandTimeoutMs,
+            commandOutputChars,
+            options.signal,
+          );
+          validation = checked.exitCode === 0 ? "passed" : "failed";
+          log(
+            `[sandbox] validate ${validation}` +
+              (checked.exitCode === 0 ? "" : ` (exit ${checked.exitCode})`),
+          );
+        }
+      } catch (error) {
+        validation = "failed";
+        log(`[sandbox] validate failed: ${errorMessage(error)}`);
+      }
+    }
+
     await events.append({
       type: "preview.served",
       status: "ready",
@@ -714,7 +825,9 @@ async function runServe(input: {
         url,
         port: walkthrough.port,
         sandbox: sandbox.name,
-        spec: walkthrough.defaultSpec,
+        spec,
+        specs,
+        validation,
         expiresAt,
       },
     });
@@ -723,6 +836,9 @@ async function runServe(input: {
       ...base,
       status: "ready",
       url,
+      spec,
+      specs,
+      validation,
       expiresAt,
     };
   } catch (error) {

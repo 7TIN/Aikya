@@ -5,6 +5,7 @@ node_modules
 out
 dist
 artifacts
+public
 *.tgz
 
 # code coverage
@@ -37,3 +38,5 @@ config/repos.local.json
 # Finder (MacOS) folder config
 .DS_Store
 .neon
+.vercel
+.env*

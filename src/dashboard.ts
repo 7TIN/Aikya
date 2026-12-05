@@ -4,6 +4,7 @@ export const dashboardHtml = `<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>db-branch · Neon branching lab</title>
+<script defer src="/_vercel/insights/script.js"></script>
 <style>
   :root {
     color-scheme: dark;
@@ -347,12 +348,23 @@ function serveCell(pr) {
     return td;
   }
   td.appendChild(statusTag(serve.status));
+  if (serve.validation) {
+    const validation = document.createElement("span");
+    validation.textContent = "walkthrough " + serve.validation;
+    validation.style.marginLeft = "6px";
+    validation.style.opacity = "0.75";
+    td.appendChild(validation);
+  }
   if (serve.url) {
     const open = document.createElement("a");
-    open.href = serve.url;
+    open.href = serve.spec
+      ? serve.url.replace(/\\/$/, "") +
+        "/?walkthrough=" +
+        encodeURIComponent(serve.spec)
+      : serve.url;
     open.target = "_blank";
     open.rel = "noreferrer";
-    open.textContent = "Open";
+    open.textContent = serve.spec ? "Open walkthrough" : "Open";
     open.style.marginLeft = "6px";
     td.appendChild(open);
   }

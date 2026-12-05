@@ -101,7 +101,12 @@ export interface ServeResult {
   port: number | null;
   sandbox: string | null;
   healthPath: string;
+  /** Spec linked from the dashboard, if one was resolved. */
   spec: string | null;
+  /** Spec names found in `specsDir`, or the manifest's default when listing failed. */
+  specs: string[];
+  /** Headless validator outcome for `spec`; null when none was configured. */
+  validation: "passed" | "failed" | "skipped" | null;
   startedAt: string | null;
   expiresAt: string | null;
   error?: string;
@@ -618,6 +623,8 @@ export async function runSandbox(
           sandbox: null,
           healthPath: options.walkthrough?.healthPath ?? "/__walkthrough/health",
           spec: options.walkthrough?.defaultSpec ?? null,
+          specs: [],
+          validation: null,
           startedAt: null,
           expiresAt: null,
         }

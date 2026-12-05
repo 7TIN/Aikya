@@ -391,8 +391,8 @@ function toServeState(serve: NonNullable<PreviewResult["serve"]>): ServeState {
     expiresAt: serve.expiresAt,
     error: serve.error ?? null,
     spec: serve.spec,
-    specs: [],
-    validation: null,
+    specs: serve.specs,
+    validation: serve.validation,
   };
 }
 

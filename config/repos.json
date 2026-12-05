@@ -20,6 +20,28 @@
         "maxSandboxMinutesPerDay": 20,
         "maxCreatesPerHour": 10
       }
+    },
+    {
+      "repo": "7TIN/baseline",
+      "projectId": "flat-resonance-58366530",
+      "parent": "main",
+      "apiKeyEnv": null,
+      "database": "neondb",
+      "stepTimeoutMs": 600000,
+      "serveTimeoutMs": 10800000,
+      "serve": true,
+      "backend": "vercel",
+      "review": {
+        "enabled": true,
+        "paths": ["/", "/__walkthrough/health"],
+        "timeoutMs": 90000
+      },
+      "quota": {
+        "maxBranches": 5,
+        "maxStorageDeltaBytes": 268435456,
+        "maxSandboxMinutesPerDay": 120,
+        "maxCreatesPerHour": 10
+      }
     }
   ]
 }

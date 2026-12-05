@@ -464,9 +464,83 @@ describe("runVercelSandbox", () => {
     expect(result.serve?.status).toBe("ready");
     expect(result.serve?.url).toBe("https://preview-4000.example.test");
     expect(result.serve?.spec).toBe("create-ticket");
+    expect(result.serve?.specs).toEqual(["create-ticket"]);
+    expect(result.serve?.validation).toBe("skipped");
     expect(result.serve?.expiresAt).not.toBeNull();
     expect(calls.params.ports).toEqual([4000]);
     expect(calls.params.deleted).toBeUndefined();
+  });
+
+  test("runs setup, discovers specs, and validates the linked spec", async () => {
+    const { factory, calls } = fakeFactory({
+      onCommand: (command) => {
+        const script = command.args?.[1] ?? "";
+        if (script.includes("nohup")) {
+          return { exitCode: 0, stdout: "4242\n", stderr: "" };
+        }
+        if (script.includes("playwright")) {
+          return { exitCode: 0, stdout: "chromium installed", stderr: "" };
+        }
+        if (script.includes("ls -1")) {
+          return {
+            exitCode: 0,
+            stdout: "login-flow.json\ncreate-ticket.json\n",
+            stderr: "",
+          };
+        }
+        if (script.includes("bun run validate")) {
+          return { exitCode: 0, stdout: "validation passed", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "ok", stderr: "" };
+      },
+    });
+
+    const result = await runVercelSandbox(
+      {
+        source: "https://github.com/example/repo.git",
+        backend: "vercel",
+        contract: tempContract({ test: "echo ok" }),
+        steps: ["test"],
+        serve: true,
+        walkthrough: {
+          version: 1,
+          source: "manifest",
+          root: "/repo",
+          manifestPath: ".aikya/walkthrough.yml",
+          enabled: true,
+          command: "bun run dev",
+          port: 4000,
+          appPort: 3000,
+          healthPath: "/__walkthrough/health",
+          specsDir: "walkthroughs",
+          validateCommand: "bun run validate {name} http://127.0.0.1:{port}",
+          setupCommand: "bunx playwright install chromium",
+          seedEndpoint: null,
+          defaultSpec: "create-ticket",
+          warnings: [],
+        },
+      },
+      {
+        createSandbox: factory,
+        reviewFetch: (async () =>
+          new Response('{"proxy":"ok"}', { status: 200 })) as unknown as typeof fetch,
+      },
+    );
+
+    expect(result.serve?.status).toBe("ready");
+    expect(result.serve?.specs).toEqual(["login-flow", "create-ticket"]);
+    expect(result.serve?.spec).toBe("create-ticket");
+    expect(result.serve?.validation).toBe("passed");
+
+    const scripts = calls.commands.map((call) => call.args[1] ?? "");
+    expect(scripts.some((script) => script.includes("playwright install"))).toBe(true);
+    expect(
+      scripts.some((script) =>
+        script.includes(
+          "bun run validate create-ticket http://127.0.0.1:4000",
+        ),
+      ),
+    ).toBe(true);
   });
 
   test("serve is skipped when the contract fails", async () => {
